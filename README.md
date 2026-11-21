@@ -23,12 +23,35 @@ is logged as a separate record.
 
 ### Meal dates and multiple meals
 
+The model menu includes free-tier Gemini 4 Hydrogen, plus Gemini 3.8 Flash,
+Gemini 3.6 Flash, and Gemini 3.5 Flash-Lite as backups. Gemini 4 Hydrogen is
+the default. Models do not fall back automatically: if a request fails, the app
+shows an error and the user can retry with another model.
+The **Recently logged** section can refresh records from Health Connect for the
+last 24 hours; reading and writing nutrition permissions are requested separately
+as needed.
+
 Choose a model from the model dropdown, then optionally provide a natural-language
 date with the date picker. Describe the meal type in the text, such as
 `Lunch: chicken salad. Dinner: salmon with rice.` The selected date is applied
 to every meal returned by Gemini, and the app writes each meal separately using
 that date. Health Connect receives a short midday interval because it requires
 both a start and end instant while the app intentionally does not collect a time.
+
+Gemini responses use pre-number nutrition reasoning and structured JSON output.
+The parser estimates macro and micronutrient values consistently, preserving
+user-specified constraints and writing all supported Android Health Connect
+nutrition fields. The app does not replace omitted values with arbitrary zeros;
+genuinely absent nutrients are reported as `0.0`, while realistic composition
+values are imputed for omitted nutrients.
+
+### Export nutrition data
+
+Use **Download CSV** to export Health Connect nutrition records for the last
+week, month, six months, year, all time, or a custom date range. Android's
+download/save dialog chooses the destination, and the CSV includes meal details,
+the 42 supported nutrient fields, units in their field names, and Gemini
+reasoning text.
 
 ### Saved foods
 
