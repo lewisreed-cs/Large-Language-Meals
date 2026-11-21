@@ -21,6 +21,51 @@ is logged as a separate record.
 3. Run the app on an Android 14+ device or emulator with Health Connect
    available, then grant the nutrition write permission when prompted.
 
+### Agents
+
+For local build and device-debug work, use the following workflow:
+
+- Compile and assemble the debug APK from the repository root:
+  ```bash
+  ./gradlew assembleDebug --no-daemon
+  ```
+- The APK is written to
+  `app/build/outputs/apk/debug/app-debug.apk`.
+- Connect the app to a phone through Android Wireless Debugging:
+  ```bash
+  ~/android-sdk/platform-tools/adb connect <PHONE_IP>:<CONNECTION_PORT>
+  ~/android-sdk/platform-tools/adb devices -l
+  ```
+  Pairing is a separate first step when needed:
+  ```bash
+  ~/android-sdk/platform-tools/adb pair <PAIRING_IP>:<PAIRING_PORT>
+  ```
+- Install or replace the debug build on the connected device:
+  ```bash
+  ~/android-sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk
+  ```
+- Force-stop and launch the app for a clean test:
+  ```bash
+  ~/android-sdk/platform-tools/adb shell am force-stop com.example.quickcalorielogger
+  ~/android-sdk/platform-tools/adb shell am start -n com.example.quickcalorielogger/.MainActivity
+  ```
+- Capture the current Compose/Android UI hierarchy and inspect visible labels,
+  controls, and bounds:
+  ```bash
+  ~/android-sdk/platform-tools/adb shell uiautomator dump /sdcard/window.xml
+  ~/android-sdk/platform-tools/adb pull /sdcard/window.xml /tmp/window.xml
+  ```
+- Capture crash and app errors while testing:
+  ```bash
+  ~/android-sdk/platform-tools/adb logcat -c
+  ~/android-sdk/platform-tools/adb logcat -d -v brief '*:E'
+  ```
+- Agents should rebuild after source changes, reinstall the APK, launch it,
+  inspect the UI hierarchy, and check logcat for `AndroidRuntime`, `FATAL`,
+  or `quickcalorielogger` errors. When an issue involves a specific screen
+  control, dump the hierarchy after scrolling or opening the relevant menu,
+  then use coordinates only for local device smoke tests.
+
 ### Meal dates and multiple meals
 
 The model menu includes free-tier Gemini 4 Hydrogen, plus Gemini 3.8 Flash,
@@ -30,6 +75,8 @@ shows an error and the user can retry with another model.
 The **Recently logged** section can refresh records from Health Connect for the
 last 24 hours; reading and writing nutrition permissions are requested separately
 as needed.
+Each recently logged nutrition row includes a Delete action that removes the
+specific Health Connect record by its metadata ID.
 
 Choose a model from the model dropdown, then optionally provide a natural-language
 date with the date picker. Describe the meal type in the text, such as
@@ -52,6 +99,19 @@ week, month, six months, year, all time, or a custom date range. Android's
 download/save dialog chooses the destination, and the CSV includes meal details,
 the 42 supported nutrient fields, units in their field names, and Gemini
 reasoning text.
+
+### Export body composition data
+
+Use **Export body composition** to download Health Connect weight and body fat
+percentage records for the same preset or custom date ranges. Separate
+`timestamp`, `weightKg`, and `bodyFatPercent` columns are included; each source
+record is exported on its own row so the CSV contains only body composition data.
+
+### Daily supplements
+
+Use **Log Daily Supplements** to insert the fixed creatine, fish-oil, magnesium,
+B6, vitamin C, vitamin D, and vitamin K supplement stack directly into Health
+Connect for the selected meal date. This action bypasses Gemini.
 
 ### Saved foods
 

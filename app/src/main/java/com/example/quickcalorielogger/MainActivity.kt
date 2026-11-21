@@ -70,7 +70,10 @@ import java.time.format.DateTimeFormatter
 class MainActivity : ComponentActivity() {
     private lateinit var csvExportLauncher:
         androidx.activity.result.ActivityResultLauncher<String>
+    private lateinit var bodyCsvExportLauncher:
+        androidx.activity.result.ActivityResultLauncher<String>
     private var pendingCsvExport: String? = null
+    private var pendingBodyCsvExport: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,12 +91,31 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this, "Unable to export CSV", Toast.LENGTH_SHORT).show()
             }
         }
+        bodyCsvExportLauncher = registerForActivityResult(
+            ActivityResultContracts.CreateDocument("text/csv")
+        ) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val csv = pendingBodyCsvExport
+            pendingBodyCsvExport = null
+            if (csv == null) return@registerForActivityResult
+            try {
+                contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(csv) }
+                Toast.makeText(this, "Body composition data exported", Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+                Toast.makeText(this, "Unable to export CSV", Toast.LENGTH_SHORT).show()
+            }
+        }
         setContent { LargeLanguageMealsScreen() }
     }
 
     fun exportCsv(csv: String) {
         pendingCsvExport = csv
         csvExportLauncher.launch("large-language-meals-${LocalDate.now()}.csv")
+    }
+
+    fun exportBodyCsv(csv: String) {
+        pendingBodyCsvExport = csv
+        bodyCsvExportLauncher.launch("large-language-body-composition-${LocalDate.now()}.csv")
     }
 }
 
@@ -124,6 +146,9 @@ private fun LargeLanguageMealsScreen() {
     var isLoading by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
     var pendingRequest by remember { mutableStateOf<Pair<String, LocalDate>?>(null) }
+    var pendingSupplementDate by remember { mutableStateOf<LocalDate?>(null) }
+    var isLoggingSupplement by remember { mutableStateOf(false) }
+    var pendingDeleteMeal by remember { mutableStateOf<ParsedMeal?>(null) }
     var pendingRefresh by remember { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf(false) }
     var exportRange by remember { mutableStateOf(ExportRange.LAST_MONTH) }
@@ -135,6 +160,15 @@ private fun LargeLanguageMealsScreen() {
     var customEndPickerOpen by remember { mutableStateOf(false) }
     var exportStatus by remember { mutableStateOf<String?>(null) }
     var isExporting by remember { mutableStateOf(false) }
+    var pendingBodyExport by remember { mutableStateOf(false) }
+    var bodyExportRange by remember { mutableStateOf(ExportRange.LAST_MONTH) }
+    var bodyExportMenuExpanded by remember { mutableStateOf(false) }
+    var bodyCustomStartDate by remember { mutableStateOf(LocalDate.now().minusMonths(1)) }
+    var bodyCustomEndDate by remember { mutableStateOf(LocalDate.now()) }
+    var bodyCustomStartPickerOpen by remember { mutableStateOf(false) }
+    var bodyCustomEndPickerOpen by remember { mutableStateOf(false) }
+    var bodyExportStatus by remember { mutableStateOf<String?>(null) }
+    var isBodyExporting by remember { mutableStateOf(false) }
     var datePickerOpen by remember { mutableStateOf(false) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var addFoodDialogOpen by remember { mutableStateOf(false) }
@@ -203,6 +237,38 @@ private fun LargeLanguageMealsScreen() {
         }
     }
 
+    fun deleteRecentMeal(meal: ParsedMeal) {
+        scope.launch {
+            val recordId = meal.recordId
+            if (recordId.isNullOrBlank()) {
+                recentStatus = "Unable to delete this record: missing Health Connect record ID."
+                return@launch
+            }
+            try {
+                healthConnect.deleteNutritionRecord(recordId)
+                recentMeals = recentMeals.filterNot { it.recordId == recordId }
+                recentStatus = "Deleted ${meal.mealName} from Health Connect."
+                pendingDeleteMeal = null
+            } catch (error: Exception) {
+                recentStatus = error.message ?: "Unable to delete nutrition record."
+            }
+        }
+    }
+
+    fun logDailySupplements(date: LocalDate) {
+        scope.launch {
+            isLoggingSupplement = true
+            try {
+                healthConnect.logDailySupplementStack(date)
+                status = "Daily supplements logged successfully to Health Connect!"
+            } catch (error: Exception) {
+                status = error.message ?: "Unable to log daily supplements."
+            } finally {
+                isLoggingSupplement = false
+            }
+        }
+    }
+
     fun exportNutrition(range: ExportRange) {
         scope.launch {
             isExporting = true
@@ -239,10 +305,52 @@ private fun LargeLanguageMealsScreen() {
         }
     }
 
+    fun exportBodyComposition(range: ExportRange) {
+        scope.launch {
+            isBodyExporting = true
+            bodyExportStatus = null
+            try {
+                val now = Instant.now()
+                val start = when (range) {
+                    ExportRange.LAST_WEEK -> now.minus(java.time.Duration.ofDays(7))
+                    ExportRange.LAST_MONTH -> now.minus(java.time.Duration.ofDays(30))
+                    ExportRange.LAST_6_MONTHS -> now.minus(java.time.Duration.ofDays(183))
+                    ExportRange.LAST_YEAR -> now.minus(java.time.Duration.ofDays(365))
+                    ExportRange.ALL_TIME -> Instant.EPOCH
+                    ExportRange.CUSTOM -> bodyCustomStartDate.atStartOfDay(ZoneId.systemDefault()).toInstant()
+                }
+                val end = if (range == ExportRange.CUSTOM) {
+                    bodyCustomEndDate.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant()
+                        .minusMillis(1)
+                } else {
+                    now
+                }
+                val records = healthConnect.readBodyCompositionRecords(start, end)
+                if (records.isEmpty()) {
+                    bodyExportStatus = "No weight or body fat records found for this range."
+                } else {
+                    val activity = context as MainActivity
+                    activity.exportBodyCsv(records.toBodyCompositionCsv())
+                    bodyExportStatus = "Exported ${records.size} body composition record${if (records.size == 1) "" else "s"}."
+                }
+            } catch (error: Exception) {
+                bodyExportStatus = error.message ?: "Unable to export body composition data."
+            } finally {
+                isBodyExporting = false
+            }
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = PermissionController.createRequestPermissionResultContract()
     ) {
-        if (pendingRequest != null) {
+        if (pendingDeleteMeal != null) {
+            pendingDeleteMeal?.let { deleteRecentMeal(it) }
+            pendingDeleteMeal = null
+        } else if (pendingSupplementDate != null) {
+            pendingSupplementDate?.let { logDailySupplements(it) }
+            pendingSupplementDate = null
+        } else if (pendingRequest != null) {
             pendingRequest?.let { processMeal(it.first, it.second) }
             pendingRequest = null
         } else if (pendingRefresh) {
@@ -251,6 +359,9 @@ private fun LargeLanguageMealsScreen() {
         } else if (pendingExport) {
             exportNutrition(exportRange)
             pendingExport = false
+        } else if (pendingBodyExport) {
+            exportBodyComposition(bodyExportRange)
+            pendingBodyExport = false
         }
     }
 
@@ -439,6 +550,26 @@ private fun LargeLanguageMealsScreen() {
                     enabled = description.text.isNotBlank() && !isLoading,
                     shape = RoundedCornerShape(16.dp)
                 ) { Text("Log meal", style = MaterialTheme.typography.titleMedium) }
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            if (healthConnect.hasNutritionPermission()) {
+                                logDailySupplements(mealDate)
+                            } else {
+                                pendingSupplementDate = mealDate
+                                permissionLauncher.launch(healthConnect.requiredPermissions)
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    enabled = !isLoading && !isLoggingSupplement,
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Text(
+                        if (isLoggingSupplement) "Logging supplements…" else "Log Daily Supplements",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
@@ -498,7 +629,30 @@ private fun LargeLanguageMealsScreen() {
                                     )
                                     .padding(12.dp)
                             ) {
-                                Text(meal.mealName, style = MaterialTheme.typography.titleSmall)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        meal.mealName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            if (healthConnect.hasNutritionPermission()) {
+                                                pendingDeleteMeal = meal
+                                                deleteRecentMeal(meal)
+                                            } else {
+                                                pendingDeleteMeal = meal
+                                                permissionLauncher.launch(healthConnect.requiredPermissions)
+                                            }
+                                        }
+                                    }) {
+                                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
                                 Text(
                                     meal.mealDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy")),
                                     style = MaterialTheme.typography.bodySmall,
@@ -598,6 +752,90 @@ private fun LargeLanguageMealsScreen() {
                         }
                     }
                 }
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Export body composition", style = MaterialTheme.typography.titleMedium)
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { bodyExportMenuExpanded = true },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !isBodyExporting,
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text(bodyExportRange.label)
+                            }
+                            DropdownMenu(
+                                expanded = bodyExportMenuExpanded,
+                                onDismissRequest = { bodyExportMenuExpanded = false }
+                            ) {
+                                ExportRange.entries.forEach { range ->
+                                    DropdownMenuItem(
+                                        text = { Text(range.label) },
+                                        onClick = {
+                                            bodyExportRange = range
+                                            bodyExportMenuExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        if (bodyExportRange == ExportRange.CUSTOM) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { bodyCustomStartPickerOpen = true },
+                                    modifier = Modifier.weight(1f),
+                                    enabled = !isBodyExporting
+                                ) {
+                                    Text(bodyCustomStartDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy")))
+                                }
+                                OutlinedButton(
+                                    onClick = { bodyCustomEndPickerOpen = true },
+                                    modifier = Modifier.weight(1f),
+                                    enabled = !isBodyExporting
+                                ) {
+                                    Text(bodyCustomEndDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy")))
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                if (bodyCustomStartDate.isAfter(bodyCustomEndDate)) {
+                                    bodyExportStatus = "Start date must be before or equal to end date."
+                                } else {
+                                    scope.launch {
+                                        if (healthConnect.hasBodyCompositionReadPermission()) {
+                                            exportBodyComposition(bodyExportRange)
+                                        } else {
+                                            pendingBodyExport = true
+                                            permissionLauncher.launch(healthConnect.bodyCompositionPermissions)
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !isBodyExporting,
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text(if (isBodyExporting) "Preparing CSV…" else "Download CSV")
+                        }
+                        bodyExportStatus?.let {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(8.dp))
             }
         }
@@ -654,6 +892,42 @@ private fun LargeLanguageMealsScreen() {
                 }) { Text("OK") }
             },
             dismissButton = { TextButton(onClick = { customEndPickerOpen = false }) { Text("Cancel") } }
+        ) { DatePicker(state = pickerState) }
+    }
+
+    if (bodyCustomStartPickerOpen) {
+        val pickerState = androidx.compose.material3.rememberDatePickerState(
+            initialSelectedDateMillis = bodyCustomStartDate.atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { bodyCustomStartPickerOpen = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let {
+                        bodyCustomStartDate = Instant.ofEpochMilli(it).atZone(ZoneId.of("UTC")).toLocalDate()
+                    }
+                    bodyCustomStartPickerOpen = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { bodyCustomStartPickerOpen = false }) { Text("Cancel") } }
+        ) { DatePicker(state = pickerState) }
+    }
+
+    if (bodyCustomEndPickerOpen) {
+        val pickerState = androidx.compose.material3.rememberDatePickerState(
+            initialSelectedDateMillis = bodyCustomEndDate.atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { bodyCustomEndPickerOpen = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let {
+                        bodyCustomEndDate = Instant.ofEpochMilli(it).atZone(ZoneId.of("UTC")).toLocalDate()
+                    }
+                    bodyCustomEndPickerOpen = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { bodyCustomEndPickerOpen = false }) { Text("Cancel") } }
         ) { DatePicker(state = pickerState) }
     }
 
@@ -826,6 +1100,20 @@ private fun AddFoodDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Done") } }
     )
+}
+
+private fun List<BodyCompositionRecord>.toBodyCompositionCsv(): String {
+    fun csvValue(value: Any?): String {
+        val text = value?.toString().orEmpty()
+        return "\"" + text.replace("\"", "\"\"") + "\""
+    }
+    val headers = listOf("timestamp", "weightKg", "bodyFatPercent")
+        .joinToString(",") { csvValue(it) }
+    val rows = map { record ->
+        listOf(record.timestamp.toString(), record.weightKg, record.bodyFatPercent)
+            .joinToString(",") { csvValue(it) }
+    }
+    return (listOf(headers) + rows).joinToString("\n")
 }
 
 private fun List<ParsedMeal>.toNutritionCsv(): String {

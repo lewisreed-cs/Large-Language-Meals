@@ -6,6 +6,8 @@ import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.records.MealType
 import androidx.health.connect.client.records.NutritionRecord
+import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.records.BodyFatRecord
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.units.Energy
@@ -15,6 +17,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 data class ParsedMeal(
+    val recordId: String? = null,
     val reasoning: String = "",
     val mealName: String,
     val mealType: String,
@@ -63,6 +66,12 @@ data class ParsedMeal(
     val mealDate: LocalDate
 )
 
+data class BodyCompositionRecord(
+    val timestamp: Instant,
+    val weightKg: Double? = null,
+    val bodyFatPercent: Double? = null
+)
+
 class HealthConnectManager(context: Context) {
     private val client = HealthConnectClient.getOrCreate(context)
 
@@ -73,12 +82,19 @@ class HealthConnectManager(context: Context) {
     private val readPermissions = setOf(
         HealthPermission.getReadPermission(NutritionRecord::class)
     )
+    val bodyCompositionPermissions = setOf(
+        HealthPermission.getReadPermission(WeightRecord::class),
+        HealthPermission.getReadPermission(BodyFatRecord::class)
+    )
 
     suspend fun hasNutritionPermission(): Boolean =
         client.permissionController.getGrantedPermissions().containsAll(requiredPermissions)
 
     suspend fun hasNutritionReadPermission(): Boolean =
         client.permissionController.getGrantedPermissions().containsAll(readPermissions)
+
+    suspend fun hasBodyCompositionReadPermission(): Boolean =
+        client.permissionController.getGrantedPermissions().containsAll(bodyCompositionPermissions)
 
     suspend fun logNutritionToHealthConnect(meals: List<ParsedMeal>) {
         val records = meals.map { meal ->
@@ -137,6 +153,38 @@ class HealthConnectManager(context: Context) {
         client.insertRecords(records)
     }
 
+    suspend fun logDailySupplementStack(date: LocalDate) {
+        val start = date.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant()
+        val record = NutritionRecord(
+            metadata = Metadata.manualEntry(),
+            startTime = start,
+            endTime = start.plusSeconds(1),
+            startZoneOffset = null,
+            endZoneOffset = null,
+            name = "Daily Supplement Stack (plus: 5g Creatine, 990mg EPA, 660mg DHA)",
+            mealType = MealType.MEAL_TYPE_SNACK,
+            energy = Energy.kilocalories(27.0),
+            energyFromFat = Energy.kilocalories(27.0),
+            totalFat = Mass.grams(3.0),
+            unsaturatedFat = Mass.grams(3.0),
+            polyunsaturatedFat = Mass.grams(1.65),
+            magnesium = Mass.milligrams(400.0),
+            vitaminB6 = Mass.milligrams(3.92),
+            vitaminC = Mass.milligrams(1000.0),
+            vitaminD = Mass.micrograms(100.0),
+            vitaminK = Mass.micrograms(100.0)
+        )
+        client.insertRecords(listOf(record))
+    }
+
+    suspend fun deleteNutritionRecord(recordId: String) {
+        client.deleteRecords(
+            recordType = NutritionRecord::class,
+            recordIdsList = listOf(recordId),
+            clientRecordIdsList = emptyList()
+        )
+    }
+
     suspend fun readRecentNutritionRecords(hours: Long = 24): List<ParsedMeal> {
         val end = Instant.now()
         val start = end.minus(java.time.Duration.ofHours(hours))
@@ -161,6 +209,7 @@ class HealthConnectManager(context: Context) {
             .sortedByDescending { it.startTime }
             .map { record ->
                 ParsedMeal(
+                    recordId = record.metadata.id,
                     mealName = record.name?.takeIf { it.isNotBlank() } ?: "Nutrition log",
                     mealType = "MEAL_TYPE_SNACK",
                     totalCaloriesKcal = record.energy?.readUnitDouble("getKilocalories") ?: 0.0,
@@ -210,6 +259,47 @@ class HealthConnectManager(context: Context) {
             }
     }
 
+    suspend fun readBodyCompositionRecords(start: Instant, end: Instant): List<BodyCompositionRecord> {
+        val entries = mutableListOf<BodyCompositionRecord>()
+        var pageToken: String? = null
+        do {
+            val request = ReadRecordsRequest(
+                recordType = WeightRecord::class,
+                timeRangeFilter = TimeRangeFilter.between(start, end),
+                pageSize = 5000,
+                pageToken = pageToken
+            )
+            val response = client.readRecords(request)
+            entries += response.records.map { record ->
+                BodyCompositionRecord(
+                    timestamp = record.time,
+                    weightKg = record.weight.readUnitDouble("getKilograms")
+                )
+            }
+            pageToken = response.pageToken
+        } while (!pageToken.isNullOrBlank())
+
+        pageToken = null
+        do {
+            val request = ReadRecordsRequest(
+                recordType = BodyFatRecord::class,
+                timeRangeFilter = TimeRangeFilter.between(start, end),
+                pageSize = 5000,
+                pageToken = pageToken
+            )
+            val response = client.readRecords(request)
+            entries += response.records.map { record ->
+                BodyCompositionRecord(
+                    timestamp = record.time,
+                    bodyFatPercent = record.percentage.readPercentage()
+                )
+            }
+            pageToken = response.pageToken
+        } while (!pageToken.isNullOrBlank())
+
+        return entries.sortedByDescending { it.timestamp }
+    }
+
     private fun String.toHealthConnectMealType(): Int = when (this) {
         "MEAL_TYPE_BREAKFAST" -> MealType.MEAL_TYPE_BREAKFAST
         "MEAL_TYPE_LUNCH" -> MealType.MEAL_TYPE_LUNCH
@@ -221,3 +311,6 @@ class HealthConnectManager(context: Context) {
 
 private fun Any.readUnitDouble(methodName: String): Double =
     javaClass.getMethod(methodName).invoke(this) as Double
+
+private fun Any.readPercentage(): Double =
+    javaClass.getMethod("getValue").invoke(this) as Double
