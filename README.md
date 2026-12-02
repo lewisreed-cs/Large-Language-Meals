@@ -73,8 +73,9 @@ Gemini 3.6 Flash, and Gemini 3.5 Flash-Lite as backups. Gemini 4 Hydrogen is
 the default. Models do not fall back automatically: if a request fails, the app
 shows an error and the user can retry with another model.
 The **Recently logged** section can refresh records from Health Connect for the
-last 24 hours; reading and writing nutrition permissions are requested separately
-as needed.
+last day, week, month, or a custom date range. Use **Minimize** to collapse the
+recent-meal list and **Expand** to restore it. Reading and writing nutrition
+permissions are requested separately as needed.
 Each recently logged nutrition row includes a Delete action that removes the
 specific Health Connect record by its metadata ID.
 

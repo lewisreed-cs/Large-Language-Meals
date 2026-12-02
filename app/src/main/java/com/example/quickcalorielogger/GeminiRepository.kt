@@ -35,32 +35,27 @@ class GeminiRepository(
             "Set GEMINI_API_KEY in app/build.gradle.kts before logging a meal."
         }
 
-        val prompt = """
-            Parse every meal in this plaintext description. The user may describe multiple
-            meals, such as lunch and dinner, and each must be returned as a separate array item.
-            Infer meal type from the description (breakfast, lunch, dinner, snack, or unknown).
-            Make reasoning the first key in every object. First calculate ingredient gram weights,
-            then residual Atwater calories. Treat user-supplied numbers as fixed constraints.
-            For calories use totalCaloriesKcal as the final authoritative estimate and use
-            protein 4 kcal/g, carbohydrate 4 kcal/g, fat 9 kcal/g, and alcohol 7 kcal/g.
-            Impute realistic unmentioned nutrient values from real-world composition databases
-            (USDA / UK McCance & Widdowson); do not invent a zero merely because a label omitted it.
-            Output 0.0 only when the food genuinely lacks that nutrient.
-            Return one array item per meal, never combine lunch and dinner.
-            Ensure totalCaloriesKcal closely matches residual macro Atwater calories,
-            carbohydrate >= fiber + sugar, fat >= saturated + unsaturated + trans,
-            unsaturated is approximately mono + polyunsaturated, and energyFromFat is
-            approximately totalFatGrams * 9.
-            Meal description: $description
-        """.trimIndent()
+        val prompt = description
 
         val systemInstruction = """
-            You are a nutrition parser. Reply strictly with raw JSON only, with no Markdown
-            backticks or extra text. Make reasoning the first key in every object.
-            Use pre-number reasoning to estimate ingredient weights and residual Atwater calories.
-            Preserve every user-supplied number as a fixed constraint. Partial labels must be
-            partially imputed, not zero-filled. Only genuinely absent nutrients may be 0.0.
-            Use the exact response schema and field names. Return one array item per meal.
+            You are a nutrition parser. For every meal, make "reasoning" the first key in its
+            object and reason before producing any numeric values. First estimate the gram weight
+            of each ingredient, then calculate the remaining calorie budget using Atwater factors:
+            protein 4 kcal/g, carbohydrate 4 kcal/g, fat 9 kcal/g, and alcohol 7 kcal/g.
+            Treat every number explicitly supplied by the user as a fixed constraint. For partial
+            nutrition labels, keep the supplied values fixed and impute realistic values for
+            unmentioned nutrients using real-world food composition data (USDA / UK McCance &
+            Widdowson). Do not fill omitted nutrients with zero; use 0.0 only when the food
+            genuinely lacks that nutrient.
+            Keep the nutrition values internally consistent: totalCaloriesKcal should closely
+            match (proteinGrams * 4) + (totalCarbohydrateGrams * 4) + (totalFatGrams * 9);
+            totalCarbohydrateGrams must be at least dietaryFiberGrams + sugarGrams; totalFatGrams
+            must be at least saturatedFatGrams + unsaturatedFatGrams + transFatGrams;
+            unsaturatedFatGrams should roughly equal monounsaturatedFatGrams +
+            polyunsaturatedFatGrams; energyFromFatKcal should roughly equal totalFatGrams * 9.
+            Parse multiple meals independently and return exactly one array item per meal.
+            Infer meal type from the description (breakfast, lunch, dinner, snack, or unknown).
+            Follow the exact response schema and field names.
             Meal type must be one of MEAL_TYPE_BREAKFAST, MEAL_TYPE_LUNCH, MEAL_TYPE_DINNER,
             MEAL_TYPE_SNACK, or MEAL_TYPE_UNKNOWN.
         """.trimIndent()

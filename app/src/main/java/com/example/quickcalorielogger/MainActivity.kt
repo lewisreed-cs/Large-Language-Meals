@@ -128,6 +128,13 @@ enum class ExportRange(val label: String) {
     CUSTOM("Custom range")
 }
 
+enum class RecentMealsRange(val label: String) {
+    LAST_DAY("Last day"),
+    LAST_WEEK("Last week"),
+    LAST_MONTH("Last month"),
+    CUSTOM("Custom range")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LargeLanguageMealsScreen() {
@@ -143,6 +150,13 @@ private fun LargeLanguageMealsScreen() {
     var recentMeals by remember { mutableStateOf<List<ParsedMeal>>(emptyList()) }
     var status by remember { mutableStateOf<String?>(null) }
     var recentStatus by remember { mutableStateOf<String?>(null) }
+    var recentRange by remember { mutableStateOf(RecentMealsRange.LAST_DAY) }
+    var recentRangeMenuExpanded by remember { mutableStateOf(false) }
+    var recentCustomStartDate by remember { mutableStateOf(LocalDate.now().minusDays(1)) }
+    var recentCustomEndDate by remember { mutableStateOf(LocalDate.now()) }
+    var recentCustomStartPickerOpen by remember { mutableStateOf(false) }
+    var recentCustomEndPickerOpen by remember { mutableStateOf(false) }
+    var recentMealsMinimized by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
     var pendingRequest by remember { mutableStateOf<Pair<String, LocalDate>?>(null) }
@@ -223,9 +237,31 @@ private fun LargeLanguageMealsScreen() {
             isRefreshing = true
             recentStatus = null
             try {
-                recentMeals = healthConnect.readRecentNutritionRecords(24)
+                val now = Instant.now()
+                if (
+                    recentRange == RecentMealsRange.CUSTOM &&
+                    recentCustomStartDate.isAfter(recentCustomEndDate)
+                ) {
+                    recentStatus = "Start date must be before or equal to end date."
+                    return@launch
+                }
+                val start = when (recentRange) {
+                    RecentMealsRange.LAST_DAY -> now.minus(java.time.Duration.ofDays(1))
+                    RecentMealsRange.LAST_WEEK -> now.minus(java.time.Duration.ofDays(7))
+                    RecentMealsRange.LAST_MONTH -> now.atZone(ZoneId.systemDefault())
+                        .minusMonths(1).toInstant()
+                    RecentMealsRange.CUSTOM -> recentCustomStartDate
+                        .atStartOfDay(ZoneId.systemDefault()).toInstant()
+                }
+                val end = if (recentRange == RecentMealsRange.CUSTOM) {
+                    recentCustomEndDate.plusDays(1)
+                        .atStartOfDay(ZoneId.systemDefault()).toInstant().minusMillis(1)
+                } else {
+                    now
+                }
+                recentMeals = healthConnect.readNutritionRecords(start, end)
                 recentStatus = if (recentMeals.isEmpty()) {
-                    "No nutrition logs found in the last 24 hours."
+                    "No nutrition logs found for ${recentRange.label.lowercase()}."
                 } else {
                     "Synced ${recentMeals.size} log${if (recentMeals.size == 1) "" else "s"} from Health Connect."
                 }
@@ -581,7 +617,6 @@ private fun LargeLanguageMealsScreen() {
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
                         ) {
                             Column {
@@ -590,11 +625,16 @@ private fun LargeLanguageMealsScreen() {
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Text(
-                                    "Health Connect · last 24 hours",
+                                    "Health Connect · ${recentRange.label.lowercase()}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             OutlinedButton(
                                 onClick = {
                                     scope.launch {
@@ -606,63 +646,115 @@ private fun LargeLanguageMealsScreen() {
                                         }
                                     }
                                 },
+                                modifier = Modifier.weight(1f),
                                 enabled = !isRefreshing,
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text(if (isRefreshing) "Syncing…" else "Refresh")
                             }
-                        }
-                        recentStatus?.let {
-                            Text(
-                                it,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        recentMeals.forEach { meal ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        MaterialTheme.colorScheme.surface,
-                                        RoundedCornerShape(12.dp)
-                                    )
-                                    .padding(12.dp)
+                            OutlinedButton(
+                                onClick = { recentMealsMinimized = !recentMealsMinimized },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
                             ) {
-                                Row(
+                                Text(if (recentMealsMinimized) "Expand" else "Minimize")
+                            }
+                        }
+                        if (!recentMealsMinimized) {
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = { recentRangeMenuExpanded = true },
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                    shape = RoundedCornerShape(12.dp)
                                 ) {
-                                    Text(
-                                        meal.mealName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(onClick = {
-                                        scope.launch {
-                                            if (healthConnect.hasNutritionPermission()) {
-                                                pendingDeleteMeal = meal
-                                                deleteRecentMeal(meal)
-                                            } else {
-                                                pendingDeleteMeal = meal
-                                                permissionLauncher.launch(healthConnect.requiredPermissions)
+                                    Text(recentRange.label)
+                                }
+                                DropdownMenu(
+                                    expanded = recentRangeMenuExpanded,
+                                    onDismissRequest = { recentRangeMenuExpanded = false }
+                                ) {
+                                    RecentMealsRange.entries.forEach { range ->
+                                        DropdownMenuItem(
+                                            text = { Text(range.label) },
+                                            onClick = {
+                                                recentRange = range
+                                                recentRangeMenuExpanded = false
                                             }
-                                        }
-                                    }) {
-                                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                                        )
                                     }
                                 }
+                            }
+                            if (recentRange == RecentMealsRange.CUSTOM) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { recentCustomStartPickerOpen = true },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(recentCustomStartDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy")))
+                                    }
+                                    OutlinedButton(
+                                        onClick = { recentCustomEndPickerOpen = true },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(recentCustomEndDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy")))
+                                    }
+                                }
+                            }
+                            recentStatus?.let {
                                 Text(
-                                    meal.mealDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy")),
+                                    it,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.primary
                                 )
-                                Text(
-                                    "${meal.totalCaloriesKcal.formatNumber()} kcal  ·  P ${meal.proteinGrams.formatNumber()}g  ·  " +
-                                        "F ${meal.totalFatGrams.formatNumber()}g  ·  C ${meal.totalCarbohydrateGrams.formatNumber()}g",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
+                            }
+                            recentMeals.forEach { meal ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            MaterialTheme.colorScheme.surface,
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .padding(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            meal.mealName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = {
+                                            scope.launch {
+                                                if (healthConnect.hasNutritionPermission()) {
+                                                    pendingDeleteMeal = meal
+                                                    deleteRecentMeal(meal)
+                                                } else {
+                                                    pendingDeleteMeal = meal
+                                                    permissionLauncher.launch(healthConnect.requiredPermissions)
+                                                }
+                                            }
+                                        }) {
+                                            Text("Delete", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                    Text(
+                                        meal.mealDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy")),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        "${meal.totalCaloriesKcal.formatNumber()} kcal  ·  P ${meal.proteinGrams.formatNumber()}g  ·  " +
+                                            "F ${meal.totalFatGrams.formatNumber()}g  ·  C ${meal.totalCarbohydrateGrams.formatNumber()}g",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
                             }
                         }
                     }
@@ -856,6 +948,50 @@ private fun LargeLanguageMealsScreen() {
                 }) { Text("OK") }
             },
             dismissButton = { TextButton(onClick = { datePickerOpen = false }) { Text("Cancel") } }
+        ) { DatePicker(state = pickerState) }
+    }
+
+    if (recentCustomStartPickerOpen) {
+        val pickerState = androidx.compose.material3.rememberDatePickerState(
+            initialSelectedDateMillis = recentCustomStartDate.atStartOfDay(ZoneId.of("UTC"))
+                .toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { recentCustomStartPickerOpen = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let {
+                        recentCustomStartDate =
+                            Instant.ofEpochMilli(it).atZone(ZoneId.of("UTC")).toLocalDate()
+                    }
+                    recentCustomStartPickerOpen = false
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { recentCustomStartPickerOpen = false }) { Text("Cancel") }
+            }
+        ) { DatePicker(state = pickerState) }
+    }
+
+    if (recentCustomEndPickerOpen) {
+        val pickerState = androidx.compose.material3.rememberDatePickerState(
+            initialSelectedDateMillis = recentCustomEndDate.atStartOfDay(ZoneId.of("UTC"))
+                .toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { recentCustomEndPickerOpen = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let {
+                        recentCustomEndDate =
+                            Instant.ofEpochMilli(it).atZone(ZoneId.of("UTC")).toLocalDate()
+                    }
+                    recentCustomEndPickerOpen = false
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { recentCustomEndPickerOpen = false }) { Text("Cancel") }
+            }
         ) { DatePicker(state = pickerState) }
     }
 
